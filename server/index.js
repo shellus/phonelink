@@ -408,6 +408,8 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
     ws.sessionId = cookieSession?.id ?? null;
     ws.alive = true;
     clients.add(ws);
+    // Invalid or oversized frames emit 'error'; without a listener the process would exit.
+    ws.on('error', () => ws.terminate());
 
     const authTimeout = ws.authenticated
       ? null
@@ -511,10 +513,16 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
   });
 
   server.on('upgrade', (req, socket, head) => {
-    const url = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`);
-    if (url.pathname === '/ws/host') {
+    let pathname;
+    try {
+      pathname = new URL(req.url || '/', `http://${req.headers.host || 'localhost'}`).pathname;
+    } catch {
+      socket.destroy();
+      return;
+    }
+    if (pathname === '/ws/host') {
       hostWss.handleUpgrade(req, socket, head, ws => hostWss.emit('connection', ws, req));
-    } else if (url.pathname === '/ws/client') {
+    } else if (pathname === '/ws/client') {
       clientWss.handleUpgrade(req, socket, head, ws => clientWss.emit('connection', ws, req));
     } else {
       socket.destroy();

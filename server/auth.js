@@ -23,7 +23,12 @@ export function parseCookies(cookieHeader) {
     if (idx <= 0) continue;
     const key = part.slice(0, idx).trim();
     const val = part.slice(idx + 1).trim();
-    if (key) result[key] = decodeURIComponent(val);
+    if (!key) continue;
+    try {
+      result[key] = decodeURIComponent(val);
+    } catch {
+      // Malformed percent-encoding: ignore this cookie.
+    }
   }
   return result;
 }
@@ -46,7 +51,8 @@ export function buildSessionCookie(value, { maxAgeSeconds, secure }) {
 }
 
 export function clientIp(req) {
-  const xff = String(req.headers['x-forwarded-for'] || '').split(',')[0].trim();
+  // Only the last entry is written by the nearest proxy; earlier ones are client-controlled.
+  const xff = String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim();
   const real = String(req.headers['x-real-ip'] || '').trim();
   return xff || real || req.socket?.remoteAddress || 'unknown';
 }
