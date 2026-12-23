@@ -99,3 +99,32 @@ test('loadConfig rejects duplicate host ids or duplicate host tokens', () => {
     assert.throws(() => loadConfig('config.yaml', dir), /重复/);
   });
 });
+
+test('loadConfig validates optional server.trustedProxies (boolean or IP/CIDR/preset list)', () => {
+  withTempDir(dir => {
+    writeFileSync(join(dir, 'config.yaml'), VALID_YAML);
+    const defaultCfg = loadConfig('config.yaml', dir);
+    assert.equal(defaultCfg.server.trustedProxies, true);
+
+    const disabledYaml = VALID_YAML.replace('  port: 8080', '  port: 8080\n  trustedProxies: false');
+    writeFileSync(join(dir, 'config.yaml'), disabledYaml);
+    assert.equal(loadConfig('config.yaml', dir).server.trustedProxies, false);
+
+    const listYaml = VALID_YAML.replace(
+      '  port: 8080',
+      '  port: 8080\n  trustedProxies:\n    - loopback\n    - 172.20.0.0/16\n    - 2001:db8::/32'
+    );
+    writeFileSync(join(dir, 'config.yaml'), listYaml);
+    assert.deepEqual(loadConfig('config.yaml', dir).server.trustedProxies, [
+      'loopback',
+      '172.20.0.0/16',
+      '2001:db8::/32',
+    ]);
+
+    for (const bad of ['123', '["999.0.0.1"]', '["10.0.0.0/33"]', '["not-a-cidr"]']) {
+      const badYaml = VALID_YAML.replace('  port: 8080', `  port: 8080\n  trustedProxies: ${bad}`);
+      writeFileSync(join(dir, 'config.yaml'), badYaml);
+      assert.throws(() => loadConfig('config.yaml', dir), /trustedProxies/);
+    }
+  });
+});

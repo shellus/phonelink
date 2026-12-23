@@ -10,6 +10,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { randomBytes } from 'node:crypto';
+import { BlockList, isIP } from 'node:net';
 import { parseDocument } from 'yaml';
 import bcrypt from 'bcryptjs';
 
@@ -100,13 +101,111 @@ function classifyAdminPassword(raw) {
   return { kind: 'plaintext', plaintext: raw };
 }
 
-export function verifyBcryptPassword(plaintext, hash) {
-  if (typeof plaintext !== 'string' || typeof hash !== 'string') return false;
-  if (!BCRYPT_HASH_RE.test(hash)) return false;
-  if (Buffer.byteLength(plaintext, 'utf8') > BCRYPT_MAX_BYTES) return false;
+export function normalizeIp(raw) {
+  if (typeof raw !== 'string') return '';
+  const trimmed = raw.trim();
+  if (!trimmed) return '';
+  if (/^::ffff:/i.test(trimmed)) {
+    const v4 = trimmed.slice(7);
+    if (isIP(v4) === 4) return v4;
+  }
+  return isIP(trimmed) ? trimmed : '';
+}
+
+function addProxyEntryToBlockList(blockList, entry) {
+  if (entry === 'loopback') {
+    blockList.addSubnet('127.0.0.0', 8, 'ipv4');
+    blockList.addAddress('::1', 'ipv6');
+    return;
+  }
+  if (entry === 'private') {
+    blockList.addSubnet('10.0.0.0', 8, 'ipv4');
+    blockList.addSubnet('172.16.0.0', 12, 'ipv4');
+    blockList.addSubnet('192.168.0.0', 16, 'ipv4');
+    blockList.addSubnet('169.254.0.0', 16, 'ipv4');
+    blockList.addSubnet('fc00::', 7, 'ipv6');
+    blockList.addSubnet('fe80::', 10, 'ipv6');
+    return;
+  }
+  const slashIdx = entry.indexOf('/');
+  if (slashIdx !== -1) {
+    const addr = normalizeIp(entry.slice(0, slashIdx));
+    const prefixStr = entry.slice(slashIdx + 1);
+    const family = isIP(addr);
+    if (!family || !/^\d+$/.test(prefixStr)) {
+      throw new Error(`配置项 server.trustedProxies 包含无效 CIDR: ${entry}`);
+    }
+    const prefix = Number(prefixStr);
+    const maxPrefix = family === 4 ? 32 : 128;
+    if (prefix < 0 || prefix > maxPrefix) {
+      throw new Error(`配置项 server.trustedProxies CIDR 前缀超出范围: ${entry}`);
+    }
+    blockList.addSubnet(addr, prefix, family === 4 ? 'ipv4' : 'ipv6');
+    return;
+  }
+  const addr = normalizeIp(entry);
+  const family = isIP(addr);
+  if (!family) {
+    throw new Error(`配置项 server.trustedProxies 包含无效地址或预设: ${entry}`);
+  }
+  blockList.addAddress(addr, family === 4 ? 'ipv4' : 'ipv6');
+}
+
+export function compileTrustedProxies(spec = true) {
+  if (spec && typeof spec === 'object' && typeof spec.matches === 'function') {
+    return spec;
+  }
+  if (spec === false || (Array.isArray(spec) && spec.length === 0)) {
+    return { mode: 'none', matches: () => false };
+  }
+  if (spec === undefined || spec === true) {
+    const blockList = new BlockList();
+    addProxyEntryToBlockList(blockList, 'loopback');
+    addProxyEntryToBlockList(blockList, 'private');
+    return {
+      mode: 'single-local',
+      matches(ip) {
+        const norm = normalizeIp(ip);
+        const family = isIP(norm);
+        return family ? blockList.check(norm, family === 4 ? 'ipv4' : 'ipv6') : false;
+      },
+    };
+  }
+  if (!Array.isArray(spec) || spec.some(item => typeof item !== 'string' || !item.trim())) {
+    throw new Error('配置项 server.trustedProxies 必须是布尔值或非空字符串数组');
+  }
+  const blockList = new BlockList();
+  const normalizedList = spec.map(item => item.trim());
+  for (const entry of normalizedList) {
+    addProxyEntryToBlockList(blockList, entry);
+  }
+  return {
+    mode: 'explicit',
+    entries: normalizedList,
+    matches(ip) {
+      const norm = normalizeIp(ip);
+      const family = isIP(norm);
+      return family ? blockList.check(norm, family === 4 ? 'ipv4' : 'ipv6') : false;
+    },
+  };
+}
+
+function normalizeBcryptVerifyArgs(plaintext, hash) {
+  if (typeof plaintext !== 'string' || typeof hash !== 'string') return null;
+  if (!BCRYPT_HASH_RE.test(hash)) return null;
+  if (Buffer.byteLength(plaintext, 'utf8') > BCRYPT_MAX_BYTES) return null;
   // bcryptjs supports $2a$ and $2b$; normalize valid PHP $2y$ prefix to $2a$ for verification.
-  const normalized = hash.startsWith('$2y$') ? `$2a$${hash.slice(4)}` : hash;
-  return bcrypt.compareSync(plaintext, normalized);
+  return hash.startsWith('$2y$') ? `$2a$${hash.slice(4)}` : hash;
+}
+
+export function verifyBcryptPassword(plaintext, hash) {
+  const normalized = normalizeBcryptVerifyArgs(plaintext, hash);
+  return normalized ? bcrypt.compareSync(plaintext, normalized) : false;
+}
+
+export async function verifyBcryptPasswordAsync(plaintext, hash) {
+  const normalized = normalizeBcryptVerifyArgs(plaintext, hash);
+  return normalized ? bcrypt.compare(plaintext, normalized) : false;
 }
 
 function isPidAlive(pid) {
@@ -211,10 +310,18 @@ function parseAndValidateDocument(absolutePath, projectRoot) {
   assertAllowedKeys(data, ['version', 'server', 'admin', 'auth', 'telephony', 'hosts'], 'root');
   if (data.version !== 1) throw new Error('配置 version 必须为 1');
 
-  assertAllowedKeys(data.server, ['host', 'port'], 'server');
+  assertAllowedKeys(data.server, ['host', 'port', 'trustedProxies'], 'server');
   const host = typeof data.server.host === 'string' && data.server.host.trim() ? data.server.host.trim() : '0.0.0.0';
   const port = data.server.port;
   if (!Number.isInteger(port) || port < 1 || port > 65535) throw new Error('server.port 必须为 1–65535 整数');
+  const rawTrustedProxies = data.server.trustedProxies === undefined ? true : data.server.trustedProxies;
+  const compiledProxies = compileTrustedProxies(rawTrustedProxies);
+  const trustedProxies =
+    compiledProxies.mode === 'none'
+      ? false
+      : compiledProxies.mode === 'single-local'
+        ? true
+        : compiledProxies.entries;
 
   assertAllowedKeys(data.admin, ['username', 'password'], 'admin');
   if (typeof data.admin.username !== 'string' || !data.admin.username.trim() || data.admin.username.length > 64) {
@@ -316,7 +423,7 @@ function parseAndValidateDocument(absolutePath, projectRoot) {
     config: {
       version: 1,
       configPath: absolutePath,
-      server: { host, port },
+      server: { host, port, trustedProxies },
       admin: {
         username: adminUsername,
         passwordHash: passwordInfo.kind === 'hash' ? passwordInfo.hash : null,

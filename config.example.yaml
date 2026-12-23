@@ -5,6 +5,8 @@ version: 1
 server:
   host: 127.0.0.1
   port: 8080
+  # 可选：是否信任反向代理转发头（默认 true 信任环回/私网直连反代；直连公网可设为 false，多层代理可填 CIDR 数组如 ["loopback", "172.20.0.0/16"]）
+  # trustedProxies: true
 
 admin:
   # 网页控制台登录用户名与密码（留空表示暂未启用网页登录；首次填写明文并重启后自动升级写回 bcrypt hash）

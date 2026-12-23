@@ -1,5 +1,5 @@
 import { randomBytes, timingSafeEqual } from 'node:crypto';
-import { verifyBcryptPassword } from './config.js';
+import { compileTrustedProxies, normalizeIp, verifyBcryptPasswordAsync } from './config.js';
 
 export const SESSION_COOKIE_NAME = 'phonelink_session';
 export const SESSION_TTL_MS = 7 * 24 * 60 * 60 * 1000; // 7 days
@@ -7,6 +7,10 @@ export const PERSISTENT_SESSION_TTL_MS = 365 * 24 * 60 * 60 * 1000; // 365 days
 
 const RATE_WINDOW_MS = 15 * 60 * 1000;
 const RATE_MAX_FAILURES = 10;
+const DEFAULT_MAX_TRACKED_IPS = 4096;
+const DEFAULT_GLOBAL_WINDOW_MS = 10 * 1000;
+const DEFAULT_GLOBAL_MAX_FAILURES = 30;
+const MAX_CONCURRENT_HASH_CHECKS = 2;
 
 function safeEqual(a, b) {
   if (typeof a !== 'string' || typeof b !== 'string') return false;
@@ -33,9 +37,13 @@ export function parseCookies(cookieHeader) {
   return result;
 }
 
-export function isSecureRequest(req) {
-  const proto = String(req.headers['x-forwarded-proto'] || '').split(',')[0].trim().toLowerCase();
-  return proto === 'https' || Boolean(req.socket?.encrypted);
+export function isSecureRequest(req, trustedProxies = true) {
+  if (req.socket?.encrypted) return true;
+  const policy = compileTrustedProxies(trustedProxies);
+  const peerIp = normalizeIp(req.socket?.remoteAddress);
+  if (!peerIp || !policy.matches(peerIp)) return false;
+  const proto = String(req.headers['x-forwarded-proto'] || '').split(',').at(-1).trim().toLowerCase();
+  return proto === 'https';
 }
 
 export function buildSessionCookie(value, { maxAgeSeconds, secure }) {
@@ -50,23 +58,91 @@ export function buildSessionCookie(value, { maxAgeSeconds, secure }) {
   return parts.join('; ');
 }
 
-export function clientIp(req) {
-  // Only the last entry is written by the nearest proxy; earlier ones are client-controlled.
-  const xff = String(req.headers['x-forwarded-for'] || '').split(',').at(-1).trim();
-  const real = String(req.headers['x-real-ip'] || '').trim();
-  return xff || real || req.socket?.remoteAddress || 'unknown';
+export function clientIp(req, trustedProxies = true) {
+  const policy = compileTrustedProxies(trustedProxies);
+  const peerIp = normalizeIp(req.socket?.remoteAddress);
+  if (!peerIp) {
+    return String(req.socket?.remoteAddress || '').trim() || 'unknown';
+  }
+  if (!policy.matches(peerIp)) {
+    return peerIp;
+  }
+  const xffIps = String(req.headers['x-forwarded-for'] || '')
+    .split(',')
+    .map(part => normalizeIp(part))
+    .filter(Boolean);
+  if (xffIps.length > 0) {
+    if (policy.mode === 'explicit') {
+      for (let i = xffIps.length - 1; i >= 0; i--) {
+        if (!policy.matches(xffIps[i])) return xffIps[i];
+      }
+      return xffIps[0];
+    }
+    return xffIps.at(-1);
+  }
+  const real = normalizeIp(req.headers['x-real-ip']);
+  return real || peerIp;
 }
 
-export function createAuthManager(config, store, { sessionTtlMs = SESSION_TTL_MS } = {}) {
-  const failures = new Map(); // ip -> timestamp[]
+function createConcurrencyGate(limit) {
+  let active = 0;
+  const waiters = [];
+  return async fn => {
+    if (active >= limit) {
+      await new Promise(resolve => waiters.push(resolve));
+    }
+    active++;
+    try {
+      return await fn();
+    } finally {
+      active--;
+      const next = waiters.shift();
+      if (next) next();
+    }
+  };
+}
+
+export function createAuthManager(
+  config,
+  store,
+  {
+    sessionTtlMs = SESSION_TTL_MS,
+    maxTrackedIps = DEFAULT_MAX_TRACKED_IPS,
+    globalWindowMs = DEFAULT_GLOBAL_WINDOW_MS,
+    globalMaxFailures = DEFAULT_GLOBAL_MAX_FAILURES,
+  } = {}
+) {
+  const proxyPolicy = compileTrustedProxies(config.server?.trustedProxies ?? true);
+  const runHashCheck = createConcurrencyGate(MAX_CONCURRENT_HASH_CHECKS);
+  const failures = new Map(); // ip -> timestamp[] (insertion order = LRU)
+  let globalFailures = [];
 
   function pruneFailures(ip, now) {
     const list = failures.get(ip);
     if (!list) return [];
     const active = list.filter(ts => now - ts < RATE_WINDOW_MS);
-    if (active.length === 0) failures.delete(ip);
-    else failures.set(ip, active);
+    failures.delete(ip);
+    if (active.length > 0) failures.set(ip, active);
     return active;
+  }
+
+  function recordFailure(ip, activeList, now) {
+    activeList.push(now);
+    failures.delete(ip);
+    if (failures.size >= maxTrackedIps) {
+      for (const [trackedIp, timestamps] of failures) {
+        if (!timestamps.length || now - timestamps[timestamps.length - 1] >= RATE_WINDOW_MS) {
+          failures.delete(trackedIp);
+        }
+      }
+      while (failures.size >= maxTrackedIps) {
+        const oldestKey = failures.keys().next().value;
+        if (oldestKey === undefined) break;
+        failures.delete(oldestKey);
+      }
+    }
+    failures.set(ip, activeList);
+    globalFailures.push(now);
   }
 
   return {
@@ -115,7 +191,7 @@ export function createAuthManager(config, store, { sessionTtlMs = SESSION_TTL_MS
       return { ok: false };
     },
 
-    login(req, { username, password, persistent = false }) {
+    async login(req, { username, password, persistent = false }) {
       if (!this.isConfigured()) {
         return {
           ok: false,
@@ -123,7 +199,7 @@ export function createAuthManager(config, store, { sessionTtlMs = SESSION_TTL_MS
           error: '管理员密码未配置，请在 config.yaml 填写 admin.password 并重启服务',
         };
       }
-      const ip = clientIp(req);
+      const ip = clientIp(req, proxyPolicy);
       const now = Date.now();
       const recent = pruneFailures(ip, now);
       if (recent.length >= RATE_MAX_FAILURES) {
@@ -135,21 +211,30 @@ export function createAuthManager(config, store, { sessionTtlMs = SESSION_TTL_MS
           error: `登录失败次数过多，请 ${Math.max(1, Math.ceil(retryAfter / 60))} 分钟后再试`,
         };
       }
+      globalFailures = globalFailures.filter(ts => now - ts < globalWindowMs);
+      if (globalFailures.length >= globalMaxFailures) {
+        const retryAfter = Math.max(1, Math.ceil((globalWindowMs - (now - globalFailures[0])) / 1000));
+        return {
+          ok: false,
+          status: 429,
+          retryAfter,
+          error: `登录请求过于频繁，请 ${retryAfter} 秒后再试`,
+        };
+      }
       if (typeof username !== 'string' || typeof password !== 'string' || !username || !password) {
-        recent.push(now);
-        failures.set(ip, recent);
+        recordFailure(ip, recent, now);
         return { ok: false, status: 400, error: '请输入用户名和密码' };
       }
       if (Buffer.byteLength(password, 'utf8') > 72) {
-        recent.push(now);
-        failures.set(ip, recent);
+        recordFailure(ip, recent, now);
         return { ok: false, status: 401, error: '用户名或密码错误' };
       }
       const userOk = safeEqual(username.trim(), config.admin.username);
-      const passOk = verifyBcryptPassword(password, config.admin.passwordHash);
+      const passOk = await runHashCheck(() => verifyBcryptPasswordAsync(password, config.admin.passwordHash));
       if (!userOk || !passOk) {
-        recent.push(now);
-        failures.set(ip, recent);
+        const failedAt = Date.now();
+        const latestRecent = pruneFailures(ip, failedAt);
+        recordFailure(ip, latestRecent, failedAt);
         return { ok: false, status: 401, error: '用户名或密码错误' };
       }
       failures.delete(ip);
@@ -163,7 +248,7 @@ export function createAuthManager(config, store, { sessionTtlMs = SESSION_TTL_MS
         expiresAt: Date.now() + ttlMs,
         cookie: buildSessionCookie(sessionId, {
           maxAgeSeconds: ttlMs / 1000,
-          secure: isSecureRequest(req),
+          secure: isSecureRequest(req, proxyPolicy),
         }),
       };
     },
@@ -183,7 +268,7 @@ export function createAuthManager(config, store, { sessionTtlMs = SESSION_TTL_MS
         sessionId: sid ?? null,
         cookie: buildSessionCookie('', {
           maxAgeSeconds: 0,
-          secure: isSecureRequest(req),
+          secure: isSecureRequest(req, proxyPolicy),
         }),
       };
     },
