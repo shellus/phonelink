@@ -4,7 +4,7 @@
   "private": true,
   "license": "MIT",
   "type": "module",
-  "description": "多线路双向短信与双向语音托管服务及 PWA 客户端",
+  "description": "多线路双向短信、双向语音与远程 eSIM 切换自托管服务（Android 保活客户端、托管端与 PWA）",
   "scripts": {
     "dev": "vite",
     "dev:server": "node --experimental-sqlite --watch server/index.js",
