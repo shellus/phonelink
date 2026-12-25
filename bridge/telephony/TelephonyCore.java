@@ -3,11 +3,14 @@ import android.content.*;
 import android.database.Cursor;
 import android.net.Uri;
 import android.os.*;
+import android.provider.Telephony;
 import android.telecom.PhoneAccountHandle;
 import android.telecom.TelecomManager;
 import android.telephony.*;
 import org.json.*;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 import java.util.*;
 import java.util.concurrent.*;
 
@@ -29,8 +32,18 @@ public final class TelephonyCore {
     final CallState signals = new CallState();
     final Object audioLock = new Object();
     boolean audioHadCall;
+    static final String ACTION_OPPO_SPEECH_SMS_RECEIVED = "android.provider.OppoSpeechAssist.SMS_RECEIVED";
+    static final int SMS_RECENT_WINDOW = 30;
+    static final int SMS_SEEN_CACHE_MAX = 512;
+    static final long SMS_LOOKBACK_WINDOW_MS = 10L * 60L * 1000L;
+    static final long BROADCAST_DEDUP_WINDOW_MS = 15_000L;
+    static final int BROADCAST_DEDUP_CACHE_MAX = 64;
+
     volatile JSONObject imsDisconnectCause;
     volatile long lastSms;
+    long lastSmsDate;
+    final LinkedHashSet<String> seenSmsFingerprints = new LinkedHashSet<>();
+    final LinkedHashMap<String, Long> recentBroadcasts = new LinkedHashMap<>();
     final String epoch = UUID.randomUUID().toString();
     final String sentAction = "phone.telephony.SENT." + UUID.randomUUID();
     final String deliveredAction = "phone.telephony.DELIVERED." + UUID.randomUUID();
@@ -46,9 +59,15 @@ public final class TelephonyCore {
         subscriptionManager = platform.context.getSystemService(SubscriptionManager.class);
         signals.coarse(phone.getCallState(), "");
         call = callSnapshot();
-        lastSms = highestSms();
-        IntentFilter incoming = new IntentFilter("android.provider.Telephony.SMS_RECEIVED");
-        receivers.add(platform.receive(incoming, (intent, result) -> worker.schedule(this::pollSms, 300, TimeUnit.MILLISECONDS)));
+        seedSmsState();
+        IntentFilter incoming = new IntentFilter(Telephony.Sms.Intents.SMS_RECEIVED_ACTION);
+        incoming.addAction(ACTION_OPPO_SPEECH_SMS_RECEIVED);
+        incoming.setPriority(Integer.MAX_VALUE);
+        receivers.add(platform.receive(incoming, (intent, result) -> {
+            final Intent receivedIntent = intent != null ? new Intent(intent) : null;
+            worker.execute(() -> handleIncomingSmsIntent(receivedIntent));
+            worker.schedule(this::pollSms, 500, TimeUnit.MILLISECONDS);
+        }));
         phone.listen(new PhoneStateListener() {
             @Override public void onCallStateChanged(int value, String number) {
                 synchronized (signals) { signals.coarse(value, number); call = callSnapshot(); }
@@ -231,17 +250,258 @@ public final class TelephonyCore {
         });
     }
 
+    static String sha256Hex(String value) {
+        try {
+            byte[] digest = MessageDigest.getInstance("SHA-256").digest((value == null ? "" : value).getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(digest.length * 2);
+            for (byte b : digest) {
+                sb.append(Character.forDigit((b >> 4) & 0xF, 16));
+                sb.append(Character.forDigit(b & 0xF, 16));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return Integer.toHexString(value == null ? 0 : value.hashCode());
+        }
+    }
+
+    static String smsFingerprint(JSONObject row) {
+        long id = row.optLong("id", 0L);
+        long date = row.optLong("date", 0L);
+        int type = row.optInt("type", 0);
+        String number = row.optString("number", "");
+        String body = row.optString("body", "");
+        return id + "|" + date + "|" + type + "|" + sha256Hex(number + "\0" + body);
+    }
+
+    boolean rememberSeenSms(String fingerprint) {
+        if (!seenSmsFingerprints.add(fingerprint)) return false;
+        while (seenSmsFingerprints.size() > SMS_SEEN_CACHE_MAX) {
+            Iterator<String> it = seenSmsFingerprints.iterator();
+            if (!it.hasNext()) break;
+            it.next();
+            it.remove();
+        }
+        return true;
+    }
+
+    void seedSmsState() throws Exception {
+        lastSms = highestSms();
+        lastSmsDate = System.currentTimeMillis();
+        JSONObject recent = history(json("limit", 50));
+        JSONArray rows = recent.getJSONArray("messages");
+        for (int i = 0; i < rows.length(); i++) {
+            JSONObject row = rows.getJSONObject(i);
+            rememberSeenSms(smsFingerprint(row));
+            long rowId = row.optLong("id", 0L);
+            if (rowId > lastSms) lastSms = rowId;
+            long rowDate = row.optLong("date", 0L);
+            if (rowDate > lastSmsDate) lastSmsDate = rowDate;
+        }
+    }
+
+    static SmsMessage[] extractSmsMessages(Intent intent) {
+        if (intent == null) return null;
+        try {
+            SmsMessage[] messages = Telephony.Sms.Intents.getMessagesFromIntent(intent);
+            if (messages != null && messages.length > 0) return messages;
+        } catch (Throwable ignored) {}
+        Bundle extras = intent.getExtras();
+        if (extras == null) return null;
+        Object raw = extras.get("pdus");
+        if (!(raw instanceof Object[])) return null;
+        Object[] pdus = (Object[]) raw;
+        if (pdus.length == 0) return null;
+        String format = intent.getStringExtra("format");
+        List<SmsMessage> parsed = new ArrayList<>(pdus.length);
+        for (Object item : pdus) {
+            if (!(item instanceof byte[])) continue;
+            byte[] pdu = (byte[]) item;
+            SmsMessage msg = null;
+            if (format != null && !format.isEmpty()) {
+                try { msg = SmsMessage.createFromPdu(pdu, format); } catch (Throwable ignored) {}
+            }
+            if (msg == null) {
+                try { msg = SmsMessage.createFromPdu(pdu, "3gpp"); } catch (Throwable ignored) {}
+            }
+            if (msg == null) {
+                try { msg = SmsMessage.createFromPdu(pdu, "3gpp2"); } catch (Throwable ignored) {}
+            }
+            if (msg != null) parsed.add(msg);
+        }
+        return parsed.isEmpty() ? null : parsed.toArray(new SmsMessage[0]);
+    }
+
+    static Integer readIntExtra(Bundle extras, String key) {
+        if (extras == null || !extras.containsKey(key)) return null;
+        Object raw = extras.get(key);
+        if (raw instanceof Integer) return (Integer) raw;
+        if (raw instanceof Long) {
+            long v = (Long) raw;
+            return (v >= Integer.MIN_VALUE && v <= Integer.MAX_VALUE) ? (int) v : null;
+        }
+        if (raw instanceof String) {
+            try { return Integer.parseInt(((String) raw).trim()); } catch (NumberFormatException ignored) {}
+        }
+        return null;
+    }
+
+    int resolveSubIdBySlot(int slot) {
+        if (slot < 0) return -1;
+        try {
+            List<SubscriptionInfo> active = subscriptionManager.getActiveSubscriptionInfoList();
+            if (active != null) {
+                for (SubscriptionInfo s : active) {
+                    if (s.getSimSlotIndex() == slot && s.getSubscriptionId() > 0) {
+                        return s.getSubscriptionId();
+                    }
+                }
+            }
+        } catch (Throwable ignored) {}
+        return -1;
+    }
+
+    int extractSubscriptionId(Intent intent) {
+        Bundle extras = intent != null ? intent.getExtras() : null;
+        if (extras == null) return -1;
+        String[] subKeys = {
+            SubscriptionManager.EXTRA_SUBSCRIPTION_INDEX,
+            "subscription",
+            "sub_id",
+            "android.telephony.extra.SUBSCRIPTION_ID"
+        };
+        for (String key : subKeys) {
+            Integer val = readIntExtra(extras, key);
+            if (val != null && val > 0) return val;
+        }
+        String[] slotKeys = {
+            SubscriptionManager.EXTRA_SLOT_INDEX,
+            "slot",
+            "phone"
+        };
+        for (String key : slotKeys) {
+            Integer slot = readIntExtra(extras, key);
+            if (slot != null && slot >= 0) {
+                int resolved = resolveSubIdBySlot(slot);
+                if (resolved > 0) return resolved;
+            }
+        }
+        Integer simId = readIntExtra(extras, "simId");
+        if (simId != null && simId >= 0) {
+            int resolved = resolveSubIdBySlot(simId);
+            if (resolved > 0) return resolved;
+            if (simId > 0) {
+                try {
+                    List<SubscriptionInfo> active = subscriptionManager.getActiveSubscriptionInfoList();
+                    if (active != null) {
+                        for (SubscriptionInfo s : active) {
+                            if (s.getSubscriptionId() == simId) return simId;
+                        }
+                    }
+                } catch (Throwable ignored) {}
+            }
+        }
+        return -1;
+    }
+
+    void handleIncomingSmsIntent(Intent intent) {
+        try {
+            SmsMessage[] parts = extractSmsMessages(intent);
+            if (parts == null || parts.length == 0) return;
+            String number = "";
+            StringBuilder bodyBuilder = new StringBuilder();
+            long scts = 0L;
+            for (SmsMessage part : parts) {
+                if (part == null) continue;
+                if (number.isEmpty()) {
+                    String addr = part.getDisplayOriginatingAddress();
+                    if (addr == null || addr.trim().isEmpty()) addr = part.getOriginatingAddress();
+                    if (addr != null) number = addr.trim();
+                }
+                String text = part.getDisplayMessageBody();
+                if (text == null) text = part.getMessageBody();
+                if (text != null) bodyBuilder.append(text);
+                if (scts <= 0L) {
+                    long ts = part.getTimestampMillis();
+                    if (ts > 0L) scts = ts;
+                }
+            }
+            String body = bodyBuilder.toString();
+            if (number.isEmpty() && body.isEmpty()) return;
+
+            int subId = extractSubscriptionId(intent);
+            long receivedAt = System.currentTimeMillis();
+            String dedupKey = sha256Hex(number.toLowerCase(Locale.ROOT) + "\0" + subId + "\0" + body);
+            for (Iterator<Map.Entry<String, Long>> it = recentBroadcasts.entrySet().iterator(); it.hasNext(); ) {
+                Map.Entry<String, Long> entry = it.next();
+                if (receivedAt - entry.getValue() > BROADCAST_DEDUP_WINDOW_MS) it.remove();
+            }
+            Long previousAt = recentBroadcasts.get(dedupKey);
+            if (previousAt != null && receivedAt - previousAt <= BROADCAST_DEDUP_WINDOW_MS) {
+                return;
+            }
+            recentBroadcasts.put(dedupKey, receivedAt);
+            while (recentBroadcasts.size() > BROADCAST_DEDUP_CACHE_MAX) {
+                Iterator<String> it = recentBroadcasts.keySet().iterator();
+                if (!it.hasNext()) break;
+                it.next();
+                it.remove();
+            }
+
+            JSONObject payload = json(
+                "id", 0,
+                "number", number,
+                "body", body,
+                "date", receivedAt,
+                "type", 1,
+                "subscriptionId", subId,
+                "source", "broadcast"
+            );
+            if (scts > 0L) payload.put("dateSent", scts);
+            emit("sms", payload);
+        } catch (Throwable e) {
+            emit("error", json("message", "SMS PDU parse: " + error(e)));
+        }
+    }
+
     void pollSms() {
         try {
+            long previousLastSms = lastSms;
             for (int page = 0; page < 20; page++) {
                 JSONObject result = history(json("afterId", lastSms, "limit", 100));
                 JSONArray rows = result.getJSONArray("messages");
                 for (int i = 0; i < rows.length(); i++) {
                     JSONObject row = rows.getJSONObject(i);
-                    lastSms = row.getLong("id");
-                    if (row.getInt("type") == 1) emit("sms", row);
+                    long rowId = row.getLong("id");
+                    if (rowId > lastSms) lastSms = rowId;
+                    long rowDate = row.optLong("date", 0L);
+                    if (rowDate > lastSmsDate) lastSmsDate = rowDate;
+                    if (rememberSeenSms(smsFingerprint(row)) && row.getInt("type") == 1) {
+                        emit("sms", row);
+                    }
                 }
                 if (result.getLong("nextId") == 0) break;
+            }
+
+            // Lookback latest descending window to catch reused/smaller _id after deletion and newly visible OTP SMS
+            JSONObject recent = history(json("limit", SMS_RECENT_WINDOW));
+            JSONArray recentRows = recent.getJSONArray("messages");
+            long currentHighest = recentRows.length() > 0 ? recentRows.getJSONObject(0).getLong("id") : 0L;
+            if (currentHighest < lastSms) {
+                lastSms = currentHighest;
+            }
+            long minEligibleDate = Math.max(0L, lastSmsDate - SMS_LOOKBACK_WINDOW_MS);
+            for (int i = recentRows.length() - 1; i >= 0; i--) {
+                JSONObject row = recentRows.getJSONObject(i);
+                String fp = smsFingerprint(row);
+                if (seenSmsFingerprints.contains(fp)) continue;
+                rememberSeenSms(fp);
+                long rowId = row.getLong("id");
+                long rowDate = row.optLong("date", 0L);
+                if (rowDate > lastSmsDate) lastSmsDate = rowDate;
+                if (rowId > lastSms) lastSms = rowId;
+                if (row.getInt("type") == 1 && (rowId > previousLastSms || rowDate >= minEligibleDate)) {
+                    emit("sms", row);
+                }
             }
         } catch (Exception e) { emit("error", json("message", error(e))); }
     }

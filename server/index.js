@@ -304,7 +304,12 @@ export function createApp(config, { enableWebRtc = true, sessionTtlMs } = {}) {
           const sync = url.searchParams.get('sync') === '1';
           if (sync) {
             const args = { limit: Math.max(1, Math.min(100, limit || 30)) };
-            if (beforeId > 0) args.beforeId = beforeId;
+            if (beforeId > 0) {
+              const pivot = hostManager.getSms(hostId, beforeId);
+              if (pivot && Number.isSafeInteger(pivot.deviceSmsId) && pivot.deviceSmsId > 0) {
+                args.beforeId = pivot.deviceSmsId;
+              }
+            }
             await hostManager.request(hostId, { id: randomUUID(), op: 'history', args });
           }
           const data = hostManager.listSms(hostId, { limit, beforeId, number, q, localProfileId, localNumber });

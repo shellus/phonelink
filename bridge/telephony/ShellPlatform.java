@@ -410,9 +410,10 @@ final class ShellPlatform {
         Class<?> receiverType = Class.forName("android.content.IIntentReceiver");
         Object receiver = Proxy.newProxyInstance(receiverType.getClassLoader(), new Class<?>[]{receiverType},
             (proxy, method, args) -> method.getName().equals("asBinder") ? binder : null);
+        int flags = Build.VERSION.SDK_INT >= 33 ? Context.RECEIVER_EXPORTED : 0;
         activityManager.getClass().getMethod("registerReceiverWithFeature", Class.forName("android.app.IApplicationThread"), String.class, String.class, String.class,
             receiverType, IntentFilter.class, String.class, int.class, int.class)
-            .invoke(activityManager, null, callingPackage, null, "phone-telephony", receiver, filter, null, 0, 0);
+            .invoke(activityManager, null, callingPackage, null, "phone-telephony", receiver, filter, null, 0, flags);
         return receiver;
     }
     static String dumpAudioPolicy() throws Exception {

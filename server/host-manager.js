@@ -492,19 +492,32 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
 
       const watermark = store.getMeta(entry.id, 'smsAfterId');
       const isInitial = watermark === null;
-      let afterId = isInitial ? Math.max(0, status.highestSmsId - 50) : Number(watermark);
+      const startAfterId = isInitial ? Math.max(0, status.highestSmsId - 50) : Number(watermark);
+      let afterId = startAfterId;
+      const seenInThisSync = new Set();
       for (;;) {
         const page = await transport.request(entry.id, 'history', { afterId, limit: 100 });
         for (const row of page.messages) {
+          seenInThisSync.add(row.id);
           storeSms(entry, row, !isInitial);
           afterId = Math.max(afterId, row.id);
         }
         store.setMeta(entry.id, 'smsAfterId', afterId);
         if (!page.nextId) break;
       }
-      if (isInitial && status.highestSmsId > afterId) {
-        store.setMeta(entry.id, 'smsAfterId', status.highestSmsId);
+      // Always pull the latest descending page when incremental scan started above 0 so that
+      // reused/smaller _id rows after deletions or newly unhidden OTP SMS are synced reliably.
+      if (startAfterId > 0) {
+        const latestPage = await transport.request(entry.id, 'history', { limit: 50 });
+        const latestRows = Array.isArray(latestPage?.messages) ? [...latestPage.messages].reverse() : [];
+        for (const row of latestRows) {
+          if (seenInThisSync.has(row.id)) continue;
+          storeSms(entry, row, !isInitial);
+        }
       }
+      // Track current highestSmsId accurately even when deletions shrink mmssms.db MAX(_id)
+      const nextWatermark = status.highestSmsId < afterId ? status.highestSmsId : Math.max(afterId, status.highestSmsId);
+      store.setMeta(entry.id, 'smsAfterId', nextWatermark);
       if (entry.state.call.at && entry.state.call.at > status.call.at) {
         status.call = entry.state.call;
       }
@@ -765,7 +778,7 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
     },
 
     getSms(hostId, smsId) {
-      getEntry(hostId);
+      requireHost(hostId);
       return store.getSmsById(hostId, smsId);
     },
     listSms(hostId, query) {
@@ -840,7 +853,8 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       if (!SIDE_EFFECTS.has(op)) {
         const data = await transport.request(entry.id, op, args);
         if (op === 'history' && Array.isArray(data?.messages)) {
-          for (const row of data.messages) storeSms(entry, row, false);
+          const ordered = args.afterId === undefined ? [...data.messages].reverse() : data.messages;
+          for (const row of ordered) storeSms(entry, row, false);
         }
         return data;
       }
