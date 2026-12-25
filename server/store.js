@@ -216,27 +216,35 @@ export function createStore(dbPath) {
         localLabel,
         localProfileId,
       };
-      db.prepare(
-        `INSERT OR IGNORE INTO sms(
-           host_id, id, number, body, date, type, subscription_id, notified, data,
-           local_number, local_iccid, local_label, local_profile_id
-         )
-         VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
-      ).run(
-        hostId,
-        row.id,
-        row.number,
-        row.body,
-        row.date,
-        Number.isInteger(row.type) ? row.type : 0,
-        Number.isInteger(row.subscriptionId) ? row.subscriptionId : -1,
-        JSON.stringify(enriched),
-        localNumber,
-        localIccid,
-        localLabel,
-        localProfileId
+      // Android's `content://sms` _id is INTEGER PRIMARY KEY without AUTOINCREMENT, so it gets
+      // reused once the row holding the highest _id is deleted on the phone. A plain
+      // INSERT OR IGNORE would then silently drop the genuinely new message because its id
+      // collides with the old one already stored here. Detect that case by comparing content
+      // and UPDATE instead, so the new message replaces the stale one and still gets notified.
+      const existing = db
+        .prepare('SELECT number, body, date FROM sms WHERE host_id = ? AND id = ?')
+        .get(hostId, row.id);
+      const type = Number.isInteger(row.type) ? row.type : 0;
+      const subscriptionId = Number.isInteger(row.subscriptionId) ? row.subscriptionId : -1;
+      const changed = Boolean(
+        existing && (existing.number !== row.number || existing.body !== row.body || existing.date !== row.date)
       );
-      if (row.type === 1) {
+      if (!existing) {
+        db.prepare(
+          `INSERT INTO sms(
+             host_id, id, number, body, date, type, subscription_id, notified, data,
+             local_number, local_iccid, local_label, local_profile_id
+           )
+           VALUES(?, ?, ?, ?, ?, ?, ?, 0, ?, ?, ?, ?, ?)`
+        ).run(hostId, row.id, row.number, row.body, row.date, type, subscriptionId, JSON.stringify(enriched), localNumber, localIccid, localLabel, localProfileId);
+      } else if (changed) {
+        db.prepare(
+          `UPDATE sms SET number = ?, body = ?, date = ?, type = ?, subscription_id = ?, notified = 0, data = ?,
+             local_number = ?, local_iccid = ?, local_label = ?, local_profile_id = ?
+           WHERE host_id = ? AND id = ?`
+        ).run(row.number, row.body, row.date, type, subscriptionId, JSON.stringify(enriched), localNumber, localIccid, localLabel, localProfileId, hostId, row.id);
+      }
+      if (row.type === 1 && (!existing || changed)) {
         const stored = db.prepare('SELECT notified FROM sms WHERE host_id = ? AND id = ?').get(hostId, row.id);
         if (stored && !stored.notified) {
           db.prepare('UPDATE sms SET notified = 1 WHERE host_id = ? AND id = ?').run(hostId, row.id);

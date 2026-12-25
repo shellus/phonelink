@@ -370,6 +370,39 @@ test('store remains backward-compatible with legacy SMS and call rows without at
   }
 });
 
+test('upsertSms updates a row instead of dropping it when Android reuses the same SMS _id', () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phonelink-sms-id-reuse-'));
+  try {
+    const store = createStore(join(dir, 'reuse.db'));
+
+    // Message A arrives and is stored under _id 115, already read (notified).
+    store.upsertSms('demo', { id: 115, number: '+10086', body: 'message A', date: 1000, type: 1, subscriptionId: 1 });
+    const beforeB = store.listSms('demo');
+    assert.equal(beforeB.messages[0].body, 'message A');
+
+    // The phone deletes message A, then a genuinely different message B arrives and
+    // Android's non-AUTOINCREMENT sms._id reuses 115 for it.
+    const result = store.upsertSms('demo', { id: 115, number: '+447000000002', body: 'message B', date: 2000, type: 1, subscriptionId: 1 });
+
+    assert.equal(result.isNewIncoming, true, 'message B must be treated as a new incoming SMS, not silently dropped');
+    assert.equal(result.message.body, 'message B');
+
+    const afterB = store.listSms('demo');
+    assert.equal(afterB.messages.length, 1, 'id 115 must now hold message B, not both A and B');
+    assert.equal(afterB.messages[0].body, 'message B');
+    assert.equal(afterB.messages[0].number, '+447000000002');
+
+    // Re-delivering the exact same message B again (e.g. a retried sync) must stay a no-op:
+    // it is a true duplicate, not a reused id, so it must not re-trigger a notification.
+    const redelivered = store.upsertSms('demo', { id: 115, number: '+447000000002', body: 'message B', date: 2000, type: 1, subscriptionId: 1 });
+    assert.equal(redelivered.isNewIncoming, false, 'an identical re-delivery of the same message must not notify again');
+
+    store.close();
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
 test('switch_profile uses independent timeout budget, rejects missing ICCID, and separates activation from IWLAN-only non-registered state', async () => {
   const dir = mkdtempSync(join(tmpdir(), 'phonelink-switch-budget-'));
   const cfg = makeConfig(dir);
