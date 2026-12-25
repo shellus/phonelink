@@ -1,7 +1,12 @@
 // Telephone business data is never a command, argv, environment value or shell input.
 export const SIDE_EFFECTS = new Set(['send', 'dial', 'answer', 'hangup']);
 const HOST_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_:-]{0,63}$/;
+export const PROFILE_ID_RE = /^[a-zA-Z0-9][a-zA-Z0-9_:-]{0,63}$/;
+export const ICCID_RE = /^[0-9A-Fa-f]{18,22}$/;
+
+export function sameIccid(a, b) {
+  return Boolean(a && b) && String(a).trim().toUpperCase() === String(b).trim().toUpperCase();
+}
 
 const isObject = v => v && typeof v === 'object' && !Array.isArray(v);
 

@@ -214,7 +214,7 @@ export function StatusPage({
   const handleSave = async (e: React.FormEvent) => {
     e.preventDefault();
     if (!form || !activeHostId || saving) return;
-    const cleanId = form.id.trim().toLowerCase();
+    const cleanId = form.id.trim();
     if (!cleanId) {
       setFeedback({ tone: 'warn', text: '请填写稳定的配置 ID（例如 voxi / dito2）' });
       return;
@@ -549,7 +549,7 @@ export function StatusPage({
                   </span>
                 </div>
                 <span className="settings-row__sub">
-                  信令 {host.call.precise ? '就绪' : '等待'} · WebRTC {host.webrtc?.phase ?? 'disconnected'} ·{' '}
+                  信令 {host.call.precise ? '就绪' : '等待'} · 托管 WebRTC {host.webrtc?.phase ?? 'disconnected'} ·{' '}
                   {host.switchCapability
                     ? host.switchCapability.available
                       ? '切卡就绪'

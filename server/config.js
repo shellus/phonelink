@@ -13,13 +13,12 @@ import { randomBytes } from 'node:crypto';
 import { BlockList, isIP } from 'node:net';
 import { parseDocument } from 'yaml';
 import bcrypt from 'bcryptjs';
+import { PROFILE_ID_RE, ICCID_RE } from './protocol.js';
 
 const MAX_CONFIG_BYTES = 1024 * 1024;
 const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const HOST_ID_RE = /^[a-z0-9][a-z0-9_-]{0,31}$/;
-const PROFILE_ID_RE = /^[a-z0-9][a-z0-9_:-]{0,63}$/;
 const PHONE_NUMBER_RE = /^\+?[0-9]{3,20}$/;
-const ICCID_RE = /^[0-9]{18,22}$/;
 const HEX64_RE = /^[a-f0-9]{64}$/;
 const BCRYPT_HASH_RE = /^\$2[aby]\$(?:0[4-9]|[12]\d|3[01])\$[./A-Za-z0-9]{53}$/;
 const BCRYPT_COST = 12;
@@ -399,7 +398,7 @@ function parseAndValidateDocument(absolutePath, projectRoot) {
         }
         const iccid = p.iccid === undefined || p.iccid === null ? '' : String(p.iccid).trim();
         if (iccid && !ICCID_RE.test(iccid)) {
-          throw new Error(`${pPath}.iccid 必须是 18–22 位数字`);
+          throw new Error(`${pPath}.iccid 必须是 18–22 位数字或十六进制字符`);
         }
         let slot = null;
         if (p.slot !== undefined && p.slot !== null) {

@@ -18,7 +18,7 @@ function formatLocalTag(m: SmsMessage): string {
 function resolveProfileForMessage(msg: SmsMessage, profiles: NumberProfile[]): NumberProfile | null {
   return (
     (msg.localProfileId && profiles.find(p => p.id === msg.localProfileId)) ||
-    (msg.localIccid && profiles.find(p => p.iccid && p.iccid === msg.localIccid)) ||
+    (msg.localIccid && profiles.find(p => p.iccid && p.iccid.toUpperCase() === msg.localIccid!.toUpperCase())) ||
     (msg.subscriptionId > 0 && profiles.find(p => p.subscriptionId === msg.subscriptionId)) ||
     null
   );

@@ -438,8 +438,8 @@ public final class TelephonyCore {
             Wire.fields(args, "targetLabel", "expectedIccid", "slot", "timeoutMs");
             Wire.string(args, "targetLabel");
             String expectedIccid = Wire.string(args, "expectedIccid").trim();
-            if (!expectedIccid.matches("[0-9]{18,22}")) {
-                throw new IllegalArgumentException("切卡必须提供合法的目标 expectedIccid（18–22位数字），禁止无可靠目标切换");
+            if (!expectedIccid.matches("[0-9A-Fa-f]{18,22}")) {
+                throw new IllegalArgumentException("切卡必须提供合法的目标 expectedIccid（18–22位数字或十六进制字符），禁止无可靠目标切换");
             }
             if (args.has("slot")) Wire.integer(args, "slot", 1, 0, 1);
             if (args.has("timeoutMs")) Wire.integer(args, "timeoutMs", 35000, 5000, 60000);
@@ -546,7 +546,7 @@ public final class TelephonyCore {
                                 String curIccid = s.getIccId() != null ? s.getIccId().trim() : "";
                                 activeSubId = s.getSubscriptionId();
                                 activeIccid = curIccid;
-                                if (expectedIccid.equals(curIccid)) {
+                                if (expectedIccid.equalsIgnoreCase(curIccid)) {
                                     matched = true;
                                     break;
                                 }
