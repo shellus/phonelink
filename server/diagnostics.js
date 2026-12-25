@@ -118,7 +118,7 @@ export function validateDeviceAudio(raw) {
       key === 'profileVerified'
         ? typeof value === 'boolean'
         : key === 'gate'
-          ? ['open', 'waiting-active', 'waiting-route', 'waiting-profile', 'stopped'].includes(value)
+          ? ['open', 'waiting-active', 'waiting-route', 'waiting-profile', 'missing-incall-music', 'stopped'].includes(value)
           : key === 'outputFlags'
             ? Number.isSafeInteger(value) && value >= -0x80000000 && value <= 0xffffffff
             : key.endsWith('Level')

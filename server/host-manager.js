@@ -447,7 +447,13 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
           if (call.state === 'idle' || call.state === 'ringing') entry.pcmHistory = [];
           for (const listener of entry.callListeners) listener(call);
         } else if (message.event === 'media_diagnostics') {
+          const prevGate = entry.mediaDiagnostics?.gate;
           entry.mediaDiagnostics = { ...validateDeviceAudio(message.data), at: Date.now() };
+          if (entry.mediaDiagnostics.gate === 'missing-incall-music' && prevGate !== 'missing-incall-music') {
+            console.warn(
+              `[media:${hostId}] device uplink disabled: gate=missing-incall-music output=${entry.mediaDiagnostics.output ?? -1} outputFlags=0x${((entry.mediaDiagnostics.outputFlags ?? 0) >>> 0).toString(16)}`
+            );
+          }
         } else if (message.event === 'media') {
           for (const listener of entry.connectionListeners) listener(message.data?.active === true);
         } else if (message.event === 'sms') {

@@ -58,7 +58,7 @@ final class AudioPolicyRoute {
 
     private static AudioPolicyRoute findModern(String dump, int session) {
         Matcher outputs = Pattern.compile(
-            "(?m)^\\s*\\d+\\. Port ID: \\d+; I/O handle: (\\d+); Latency: \\d+; 0x([0-9a-fA-F]+) \\(([^)]*)\\)"
+            "(?m)^\\s*\\d+\\. Port ID: \\d+; I/O handle: (\\d+);(?:\\s*[^;\\s\\n][^;\\n]*;)*\\s*Latency: \\d+; 0x([0-9a-fA-F]+) \\(([^)]*)\\)"
         ).matcher(dump);
         while (outputs.find()) {
             int output = Integer.parseInt(outputs.group(1));

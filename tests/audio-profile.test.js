@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import WebSocket from 'ws';
 import { loadConfig } from '../server/config.js';
+import { validateDeviceAudio } from '../server/diagnostics.js';
 import { createApp } from '../server/index.js';
 import { ICCID_RE, sameIccid, validateProfileId, validateRequest } from '../server/protocol.js';
 
@@ -218,6 +219,109 @@ test('hex-padded SIM ICCID supports dial/send via iccid:...F and case-insensitiv
     });
     assert.equal(badPut.status, 400);
     assert.match((await badPut.json()).error, /18–22 位数字或十六进制字符/);
+
+    hostWs.close();
+  } finally {
+    await app.close();
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('validateDeviceAudio and hostManager accept missing-incall-music downlink-only diagnostics without host error', async () => {
+  const sample = {
+    receivedFrames: 150,
+    receivedNonSilent: 90,
+    writtenFrames: 0,
+    writtenNonSilent: 0,
+    queueDrops: 150,
+    receivedLevel: 0.15,
+    writtenLevel: 0,
+    gate: 'missing-incall-music',
+    mode: 2,
+    route: 18,
+    output: 13,
+    outputFlags: 0x2,
+    profileVerified: false,
+    session: 89,
+    txReopens: 1,
+  };
+  const validated = validateDeviceAudio(sample);
+  assert.equal(validated.gate, 'missing-incall-music');
+  assert.equal(validated.output, 13);
+  assert.equal(validated.outputFlags, 2);
+  assert.equal(validated.profileVerified, false);
+  assert.throws(() => validateDeviceAudio({ ...sample, gate: 'invalid-gate' }), /gate/);
+
+  const dir = mkdtempSync(join(tmpdir(), 'phonelink-audio-diag-'));
+  const app = createApp(
+    {
+      version: 1,
+      server: { host: '127.0.0.1', port: 0 },
+      admin: { username: 'admin', passwordHash: null, configured: false },
+      auth: { apiToken: API_TOKEN },
+      telephony: {
+        stateDbPath: join(dir, 'state.db'),
+        requestTimeoutMs: 5000,
+        maxAudioSeconds: 600,
+        offlineNoticeDelayMs: 60000,
+        iceServers: [],
+      },
+      hosts: [{ id: 'demo', name: 'Demo Phone', token: HOST_TOKEN, profiles: [] }],
+    },
+    { enableWebRtc: false }
+  );
+  await app.start();
+  const port = app.server.address().port;
+
+  const hostWs = new WebSocket(`ws://127.0.0.1:${port}/ws/host`);
+  await new Promise(resolve => hostWs.once('open', resolve));
+  hostWs.on('message', raw => {
+    const msg = JSON.parse(raw.toString());
+    if (msg.t !== 'request') return;
+    if (msg.op === 'status') {
+      hostWs.send(
+        JSON.stringify({
+          v: 2,
+          t: 'result',
+          id: msg.id,
+          ok: true,
+          data: {
+            call: { state: 'offhook', number: '10086', at: Date.now(), phase: 'active', precise: true, foreground: 'active' },
+            subscriptions: [],
+            highestSmsId: 0,
+          },
+        })
+      );
+    } else if (msg.op === 'history') {
+      hostWs.send(JSON.stringify({ v: 2, t: 'result', id: msg.id, ok: true, data: { messages: [], nextId: 0 } }));
+    }
+  });
+  hostWs.send(JSON.stringify({ v: 2, t: 'auth', hostId: 'demo', token: HOST_TOKEN }));
+
+  try {
+    for (let i = 0; i < 40; i++) {
+      if (app.hostManager.getHostState('demo').connected) break;
+      await new Promise(r => setTimeout(r, 50));
+    }
+    hostWs.send(
+      JSON.stringify({
+        v: 2,
+        t: 'event',
+        event: 'media_diagnostics',
+        eventId: 'diag-missing-1',
+        data: sample,
+      })
+    );
+    await new Promise(r => setTimeout(r, 80));
+
+    const hostState = app.hostManager.getHostState('demo');
+    assert.equal(hostState.connected, true);
+    assert.equal(hostState.error, null);
+    const diag = app.hostManager.mediaDiagnostics('demo');
+    assert.equal(diag.gate, 'missing-incall-music');
+    assert.equal(diag.output, 13);
+    assert.equal(diag.outputFlags, 2);
+    assert.equal(diag.writtenFrames, 0);
 
     hostWs.close();
   } finally {

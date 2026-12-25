@@ -15,7 +15,7 @@ final class CallAudio {
     final AudioCounters counters=new AudioCounters();
     volatile String gate="waiting-route";
     volatile int mode, route=-1, output=-1, outputFlags, sessionId=-1, txReopens;
-    volatile boolean profileVerified;
+    volatile boolean profileVerified, uplinkDisabled;
     boolean openedInCall;
     AudioDeviceInfo preferredTx;
     volatile boolean running;
@@ -62,7 +62,15 @@ final class CallAudio {
     void accept(byte[] pcm) throws IOException {
         if(!running || pcm.length!=640)throw new IOException("Expected active 20 ms PCM16/16k/mono frame");
         counters.received(pcm);
+        if(uplinkDisabled){uplink.clear();counters.dropped();return;}
         if(!uplink.offer(pcm)){uplink.poll();uplink.offer(pcm);counters.dropped();} // discard stale audio, never grow latency
+        if(uplinkDisabled)uplink.clear();
+    }
+    synchronized void degradeUplinkOnly() {
+        if(!running || uplinkDisabled)return;
+        uplinkDisabled=true;gate="missing-incall-music";uplink.clear();
+        releaseTrack(track);track=null;
+        System.out.println("TX_UPLINK_DISABLED reason=missing-incall-music session="+sessionId+" output="+output+" flags="+Integer.toHexString(outputFlags)+" reopens="+txReopens);
     }
     void capture() {
         try {
@@ -99,7 +107,7 @@ final class CallAudio {
                         output=selected.output;outputFlags=selected.flags;profileVerified=selected.injectable();nextCheck=System.currentTimeMillis()+100;
                         if(profileVerified)System.out.println("TX_PROFILE session="+sessionId+" output="+output+" flags="+Integer.toHexString(outputFlags)+" reopens="+txReopens);
                     }
-                    if(!profileVerified){if(System.currentTimeMillis()>profileDeadline)throw new IOException("INCALL_MUSIC profile missing: output="+output+" flags="+Integer.toHexString(outputFlags));Thread.sleep(10);continue;}
+                    if(!profileVerified){if(System.currentTimeMillis()>profileDeadline){degradeUplinkOnly();return;}Thread.sleep(10);continue;}
                 }
                 routed=true;gate=answered.getAsBoolean()?"open":"waiting-active";track.setVolume(answered.getAsBoolean()?0.65f:0f);
                 byte[] bytes=uplink.poll(20,java.util.concurrent.TimeUnit.MILLISECONDS);
@@ -111,7 +119,7 @@ final class CallAudio {
         } catch(Exception e) {if(running){stop();ended.accept(e.getMessage());}}
     }
     synchronized void stop() {
-        running=false;gate="stopped";uplink.clear();
+        running=false;uplinkDisabled=true;gate="stopped";uplink.clear();
         if(record!=null){try{record.stop();}catch(Exception ignored){}try{record.release();}catch(Exception ignored){}record=null;}
         releaseTrack(track);track=null;
     }

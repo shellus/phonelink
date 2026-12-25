@@ -721,6 +721,12 @@ export function StatusPage({
                     <div>
                       手机注入：收到 {activeMedia.diagnostics.device.receivedFrames} · 写入 {activeMedia.diagnostics.device.writtenFrames} ·{' '}
                       {activeMedia.diagnostics.device.gate}
+                      {activeMedia.diagnostics.device.output !== undefined &&
+                        ` · output=${activeMedia.diagnostics.device.output}`}
+                      {activeMedia.diagnostics.device.outputFlags !== undefined &&
+                        ` · flags=0x${(activeMedia.diagnostics.device.outputFlags >>> 0).toString(16)}`}
+                      {activeMedia.diagnostics.device.gate === 'missing-incall-music' &&
+                        '（未找到 INCALL_MUSIC 注入通道，已停用上行并保留下行）'}
                     </div>
                   )}
                   {capture && (
