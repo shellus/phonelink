@@ -135,6 +135,12 @@ adb shell content call --uri content://app.phonelink.host.bridge --method status
 adb shell content call --uri content://app.phonelink.host.bridge --method deactivate
 ```
 
+> **国产 ROM 验证码短信设置提示**：托管端已支持从高优先级 `SMS_RECEIVED` 广播直接解析 PDU 与 `content://sms` 双通道去重入库；但部分国产 ROM 默认开启「验证码安全保护 / 禁止第三方应用读取验证码短信」，会在系统层同时屏蔽 `content://sms` 查询甚至拦截短信广播。若发现普通短信正常但验证码收不到，请在托管机关闭对应开关：
+> - **OPPO / 一加 / realme（ColorOS）**：短信 App 右上角「设置 → 验证码安全保护 / 安全保护」或系统「设置 → 隐私 → 权限管理 → 短信」中关闭「禁止第三方应用读取验证码短信」；
+> - **小米 / 红米（HyperOS / MIUI）**：系统「安全中心 / 手机管家 → 应用管理 → 权限 → 应用权限管理」中为短信相关组件关闭通知类/验证码短信拦截，并在短信设置中关闭「安全保护」；
+> - **vivo / iQOO（OriginOS）**：系统「设置 → 隐私 → 权限管理 → 短信」关闭「禁止第三方应用读取验证码短信」；
+> - **华为 / 荣耀（HarmonyOS / MagicOS）**：短信 App「设置 → 验证码安全保护」关闭对应保护开关。
+
 ### 3. 安装主力机保活客户端 APK
 
 面向各类 Android 主力机（自动适配小米、华为、荣耀、OPPO/一加/realme、vivo/iQOO、三星、魅族及原生 Android）：
