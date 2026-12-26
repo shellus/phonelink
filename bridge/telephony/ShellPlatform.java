@@ -353,22 +353,30 @@ final class ShellPlatform {
         }
     }
 
-    <T> T querySms(String[] columns, Bundle query, CursorReader<T> reader) throws Exception {
+    private <T> T queryProvider(String authority, Uri uri, String[] columns, Bundle query, CursorReader<T> reader) throws Exception {
         IBinder token = new Binder();
         Object holder = activityManager.getClass().getMethod("getContentProviderExternal", String.class, int.class, IBinder.class, String.class)
-            .invoke(activityManager, "sms", 0, token, "phone-telephony");
-        if (holder == null) throw new IllegalStateException("SMS Provider unavailable");
+            .invoke(activityManager, authority, 0, token, "phone-telephony");
+        if (holder == null) throw new IllegalStateException("ContentProvider unavailable: " + authority);
         try {
             Object provider = holder.getClass().getField("provider").get(holder);
             Method method = provider.getClass().getMethod("query", AttributionSource.class, Uri.class, String[].class, Bundle.class, Class.forName("android.os.ICancellationSignal"));
-            try (Cursor cursor = (Cursor) method.invoke(provider, attribution, Uri.parse("content://sms"), columns, query, null)) {
-                if (cursor == null) throw new IllegalStateException("SMS query returned null");
+            try (Cursor cursor = (Cursor) method.invoke(provider, attribution, uri, columns, query, null)) {
+                if (cursor == null) throw new IllegalStateException("Provider query returned null: " + uri);
                 return reader.read(cursor);
             }
         } finally {
             activityManager.getClass().getMethod("removeContentProviderExternalAsUser", String.class, IBinder.class, int.class)
-                .invoke(activityManager, "sms", token, 0);
+                .invoke(activityManager, authority, token, 0);
         }
+    }
+
+    <T> T querySms(String[] columns, Bundle query, CursorReader<T> reader) throws Exception {
+        return queryProvider("sms", Uri.parse("content://sms"), columns, query, reader);
+    }
+
+    <T> T queryCallLog(String[] columns, Bundle query, CursorReader<T> reader) throws Exception {
+        return queryProvider("call_log", Uri.parse("content://call_log/calls"), columns, query, reader);
     }
     android.app.PendingIntent receipt(BiConsumer<Intent, Integer> callback) throws Exception {
         Binder binder = new Binder() {

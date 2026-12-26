@@ -51,9 +51,11 @@ node --experimental-sqlite scripts/test-turn-media.js config.yaml     # 无 SIM 
 Java 单元测试（无 Android 运行时依赖）：
 
 ```bash
-mkdir -p /tmp/java-tests/audio /tmp/java-tests/oem
+mkdir -p /tmp/java-tests/audio /tmp/java-tests/call /tmp/java-tests/oem
 javac -d /tmp/java-tests/audio bridge/telephony/AudioPolicyRoute.java tests/java/AudioPolicyRouteTest.java
 java -cp /tmp/java-tests/audio AudioPolicyRouteTest
+javac -d /tmp/java-tests/call bridge/telephony/CallState.java tests/java/CallStateTest.java
+java -cp /tmp/java-tests/call CallStateTest
 javac -d /tmp/java-tests/oem client/app/src/main/java/app/phonelink/client/OemProfile.java tests/java/OemProfileTest.java
 java -cp /tmp/java-tests/oem OemProfileTest
 ```
