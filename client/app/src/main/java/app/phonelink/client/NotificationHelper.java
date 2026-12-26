@@ -90,6 +90,10 @@ final class NotificationHelper {
     }
 
     static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String detail) {
+        showIncomingCall(ctx, hostId, hostName, number, detail, false);
+    }
+
+    static void showIncomingCall(Context ctx, String hostId, String hostName, String number, String detail, boolean updateOnly) {
         NotificationManager nm = ctx.getSystemService(NotificationManager.class);
         if (nm == null) return;
 
@@ -132,6 +136,7 @@ final class NotificationHelper {
             .setVisibility(Notification.VISIBILITY_PUBLIC)
             .setOngoing(true)
             .setAutoCancel(false)
+            .setOnlyAlertOnce(updateOnly)
             .setFullScreenIntent(fullScreenPi, true)
             .setContentIntent(fullScreenPi)
             .addAction(new Notification.Action.Builder(null, "接听", answerPi).build())
