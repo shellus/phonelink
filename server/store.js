@@ -723,6 +723,113 @@ export function createStore(dbPath) {
       return activeCalls.get(hostId) ?? null;
     },
 
+    /**
+     * Backfill missing caller/callee numbers ONLY on calls rows whose number is currently empty ('').
+     * Matches Android CallLog entries by direction (1/3/5/6 -> incoming, 2 -> outgoing) and timestamp within 10s.
+     * Never overwrites any existing non-empty number.
+     */
+    backfillCallNumbers(hostId, entries) {
+      if (!Array.isArray(entries) || entries.length === 0) return 0;
+      const CALL_LOG_WINDOW_MS = 10_000;
+      const parsedEntries = [];
+      for (const raw of entries) {
+        if (!raw || typeof raw !== 'object') continue;
+        const num = typeof raw.number === 'string' ? raw.number.trim() : '';
+        if (!num || num.length > 128 || num.startsWith('-')) continue;
+        const date = Number(raw.date);
+        if (!Number.isSafeInteger(date) || date <= 0) continue;
+        const type = Number(raw.type);
+        let direction = null;
+        if (type === 1 || type === 3 || type === 5 || type === 6) direction = 'incoming';
+        else if (type === 2) direction = 'outgoing';
+        else continue;
+        const subId = Number.isInteger(raw.subscriptionId) && raw.subscriptionId > 0 ? raw.subscriptionId : null;
+        parsedEntries.push({ number: num, direction, date, subscriptionId: subId });
+      }
+      if (parsedEntries.length === 0) return 0;
+
+      const candidates = db
+        .prepare(
+          `SELECT id, direction, started_at AS startedAt, subscription_id AS subscriptionId
+           FROM calls
+           WHERE host_id = ? AND number = ''
+           ORDER BY id DESC
+           LIMIT 50`
+        )
+        .all(hostId);
+      if (candidates.length === 0) return 0;
+
+      // Exclude call_log entries already accounted for by an existing numbered call row within the window
+      const minDate = Math.min(...parsedEntries.map(e => e.date)) - CALL_LOG_WINDOW_MS;
+      const maxDate = Math.max(...parsedEntries.map(e => e.date)) + CALL_LOG_WINDOW_MS;
+      const existingNumbered = db
+        .prepare(
+          `SELECT id, number, direction, started_at AS startedAt, subscription_id AS subscriptionId
+           FROM calls
+           WHERE host_id = ? AND number != '' AND started_at BETWEEN ? AND ?`
+        )
+        .all(hostId, minDate, maxDate);
+
+      const usedEntryIndices = new Set();
+      for (const existing of existingNumbered) {
+        let bestIdx = -1;
+        let bestDelta = Infinity;
+        for (let i = 0; i < parsedEntries.length; i++) {
+          if (usedEntryIndices.has(i)) continue;
+          const entry = parsedEntries[i];
+          if (entry.direction !== existing.direction) continue;
+          if (!numbersMatch(existing.number, entry.number)) continue;
+          if (existing.subscriptionId > 0 && entry.subscriptionId > 0 && existing.subscriptionId !== entry.subscriptionId) {
+            continue;
+          }
+          const delta = Math.abs(existing.startedAt - entry.date);
+          if (delta <= CALL_LOG_WINDOW_MS && delta < bestDelta) {
+            bestDelta = delta;
+            bestIdx = i;
+          }
+        }
+        if (bestIdx >= 0) usedEntryIndices.add(bestIdx);
+      }
+
+      const updateStmt = db.prepare(
+        `UPDATE calls
+         SET number = ?
+         WHERE host_id = ? AND id = ? AND number = ''`
+      );
+      let updated = 0;
+
+      for (const row of candidates) {
+        let bestIdx = -1;
+        let bestDelta = Infinity;
+        let ambiguous = false;
+        for (let i = 0; i < parsedEntries.length; i++) {
+          if (usedEntryIndices.has(i)) continue;
+          const entry = parsedEntries[i];
+          if (entry.direction !== row.direction) continue;
+          if (row.subscriptionId > 0 && entry.subscriptionId > 0 && row.subscriptionId !== entry.subscriptionId) {
+            continue;
+          }
+          const delta = Math.abs(row.startedAt - entry.date);
+          if (delta > CALL_LOG_WINDOW_MS) continue;
+          if (delta < bestDelta) {
+            bestDelta = delta;
+            bestIdx = i;
+            ambiguous = false;
+          } else if (delta === bestDelta && bestIdx >= 0 && parsedEntries[bestIdx].number !== entry.number) {
+            ambiguous = true;
+          }
+        }
+        if (bestIdx >= 0 && !ambiguous) {
+          const info = updateStmt.run(parsedEntries[bestIdx].number, hostId, row.id);
+          if (info.changes > 0) {
+            usedEntryIndices.add(bestIdx);
+            updated += info.changes;
+          }
+        }
+      }
+      return updated;
+    },
+
     listCalls(hostId, { limit = 30, beforeId = 0, localProfileId = '', localNumber = '' } = {}) {
       const safeLimit = Math.max(1, Math.min(100, Number(limit) || 30));
       if (!Number.isSafeInteger(beforeId) || beforeId < 0) throw new Error('无效通话分页');

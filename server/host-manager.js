@@ -428,24 +428,41 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
           const prevCall = entry.state.call;
           const call = validateCall(message.data);
           let attribution = resolveAttributionBySubId(entry, call.subscriptionId);
-          if (!attribution && entry.pendingDialAttribution && call.state !== 'idle') {
+          if (call.state === 'ringing' || call.state === 'idle') {
+            entry.pendingDialAttribution = null;
+          }
+          if (!attribution && entry.pendingDialAttribution && call.state !== 'idle' && call.state !== 'ringing') {
             attribution = entry.pendingDialAttribution;
           }
           const recordId = store.observeCall(entry.id, call, attribution);
-          if (call.state === 'idle') entry.pendingDialAttribution = null;
           entry.state = { ...entry.state, call, callRecordId: recordId, at: Date.now() };
           publishState(entry);
-          if (call.state === 'ringing' && prevCall.state !== 'ringing') {
+          if (call.state === 'ringing') {
             const localTag = attribution?.localNumber || attribution?.localLabel;
-            emitAlert(
-              entry,
-              'incoming_call',
-              `来电 · ${call.number || '未知号码'}`,
-              `${entry.name}${localTag ? ` (${localTag})` : ''} 正在振铃`
-            );
+            const enteringRinging = prevCall.state !== 'ringing';
+            const numberUpdated =
+              prevCall.state === 'ringing' &&
+              Boolean(call.number) &&
+              call.number !== (prevCall.number || '');
+            if (enteringRinging || numberUpdated) {
+              emitAlert(
+                entry,
+                'incoming_call',
+                `来电 · ${call.number || '未知号码'}`,
+                `${entry.name}${localTag ? ` (${localTag})` : ''} 正在振铃`,
+                enteringRinging
+                  ? { number: call.number || '' }
+                  : { number: call.number, updateOnly: true }
+              );
+            }
           }
           if (call.state === 'idle' || call.state === 'ringing') entry.pcmHistory = [];
           for (const listener of entry.callListeners) listener(call);
+        } else if (message.event === 'call_log') {
+          const entries = Array.isArray(message.data?.entries) ? message.data.entries : [];
+          if (entries.length > 0) {
+            store.backfillCallNumbers(entry.id, entries);
+          }
         } else if (message.event === 'media_diagnostics') {
           const prevGate = entry.mediaDiagnostics?.gate;
           entry.mediaDiagnostics = { ...validateDeviceAudio(message.data), at: Date.now() };
@@ -518,19 +535,23 @@ export function createHostManager(config, { broadcast, store: externalStore, tra
       // Track current highestSmsId accurately even when deletions shrink mmssms.db MAX(_id)
       const nextWatermark = status.highestSmsId < afterId ? status.highestSmsId : Math.max(afterId, status.highestSmsId);
       store.setMeta(entry.id, 'smsAfterId', nextWatermark);
-      if (entry.state.call.at && entry.state.call.at > status.call.at) {
-        status.call = entry.state.call;
+      const { recentCallLog, ...hostStatus } = status;
+      if (entry.state.call.at && entry.state.call.at > hostStatus.call.at) {
+        hostStatus.call = entry.state.call;
       }
-      const callAttr = resolveAttributionBySubId(entry, status.call.subscriptionId);
-      const recordId = store.observeCall(entry.id, status.call, callAttr);
+      const callAttr = resolveAttributionBySubId(entry, hostStatus.call.subscriptionId);
+      const recordId = store.observeCall(entry.id, hostStatus.call, callAttr);
+      if (Array.isArray(recentCallLog) && recentCallLog.length > 0) {
+        store.backfillCallNumbers(entry.id, recentCallLog);
+      }
       entry.state = {
         ...entry.state,
-        ...status,
+        ...hostStatus,
         id: entry.id,
         name: entry.name,
         callRecordId: recordId,
-        battery: status.battery && typeof status.battery === 'object' ? status.battery : entry.state.battery ?? null,
-        switchCapability: status.switchCapability ?? {
+        battery: hostStatus.battery && typeof hostStatus.battery === 'object' ? hostStatus.battery : entry.state.battery ?? null,
+        switchCapability: hostStatus.switchCapability ?? {
           method: 'stk_ui',
           available: false,
           locked: null,

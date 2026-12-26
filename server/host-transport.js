@@ -282,7 +282,7 @@ export function createHostTransportHub(config, { onEvent, onConnection, onPcm = 
     if (value.t === 'event') {
       assertFields(value, ['v', 't', 'event', 'eventId', 'data']);
       if (
-        !['call', 'sms', 'sms_status', 'media', 'media_diagnostics', 'error'].includes(value.event) ||
+        !['call', 'call_log', 'sms', 'sms_status', 'media', 'media_diagnostics', 'error'].includes(value.event) ||
         typeof value.eventId !== 'string' ||
         value.eventId.length > 150 ||
         !isObject(value.data)

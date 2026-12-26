@@ -251,8 +251,21 @@ export function ClientProvider({ children }: { children: ReactNode }) {
               smsId: typeof msg.smsId === 'number' ? msg.smsId : undefined,
               number: typeof msg.number === 'string' ? msg.number : undefined,
             };
-            setAlerts(prev => [item, ...prev].slice(0, 12));
-            playAlertSound(msg.kind);
+            const updateOnly = msg.updateOnly === true;
+            setAlerts(prev => {
+              if (updateOnly && msg.kind === 'incoming_call') {
+                const idx = prev.findIndex(a => a.kind === 'incoming_call' && a.hostId === msg.hostId);
+                if (idx >= 0) {
+                  const next = [...prev];
+                  next[idx] = { ...next[idx], title: item.title, body: item.body, number: item.number, at: item.at };
+                  return next;
+                }
+              }
+              return [item, ...prev].slice(0, 12);
+            });
+            if (!updateOnly) {
+              playAlertSound(msg.kind);
+            }
             return;
           }
           if (msg.t === 'media') {
