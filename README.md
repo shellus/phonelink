@@ -175,13 +175,13 @@ adb shell content call --uri content://app.phonelink.host.bridge --method deacti
 
 ## 与同类方案对比
 
-| | PhoneLink | [SmsForwarder](https://github.com/pppscn/SmsForwarder) | [SMS Gateway for Android](https://github.com/capcom6/android-sms-gateway) | [KDE Connect](https://kdeconnect.kde.org/) | [Microsoft 手机连接](https://support.microsoft.com/help/4531605) |
+| | PhoneLink | [SmsForwarder](https://github.com/pppscn/SmsForwarder) | [SMS Gateway for Android](https://github.com/capcom6/android-sms-gateway) | [KDE Connect](https://kdeconnect.kde.org/) | [AirBridge](https://github.com/mixsad/AirBridge) |
 | --- | :---: | :---: | :---: | :---: | :---: |
-| 远程收发短信 | ✅ | ✅ 转发 + 远程发信 | ✅ API | ✅ 同一局域网 | ✅ |
-| 跨公网双向语音通话 | ✅ | ❌ 仅来电提醒 | ❌ | ❌ 仅来电提醒 | ⚠️ 需蓝牙近距离 |
-| 主力机锁屏全屏来电 | ✅ | ❌ | ❌ | — 桌面端 | — 桌面端 |
+| 远程收发短信 | ✅ | ✅ 转发 + 远程发信 | ✅ API | ✅ 同一局域网 | ⚠️ 仅转发 |
+| 跨公网双向语音通话 | ✅ | ❌ 仅来电提醒 | ❌ | ❌ 仅来电提醒 | ❌ 仅运营商呼转 |
+| 主力机锁屏全屏来电 | ✅ | ❌ | ❌ | — 桌面端 | ⚠️ 需运营商呼转 |
 | 远程切换 eSIM | ✅ | ❌ | ❌ | ❌ | ❌ |
-| 完全自建、无第三方推送 | ✅ | ⚠️ 依赖所选推送渠道 | ✅ 本地模式 | ✅ | ❌ |
+| 完全自建、无第三方推送 | ✅ | ⚠️ 依赖所选推送渠道 | ✅ 本地模式 | ✅ | ✅ 自建 ntfy |
 
 PhoneLink 只做双向短信和真人双向通话，不做通知转发、邮件推送或 AI 代接；需要把短信转发到 IM / Webhook 的场景，SmsForwarder 更合适。
 
