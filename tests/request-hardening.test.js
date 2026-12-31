@@ -257,4 +257,15 @@ test('async login verification caps tracked IP map size and throttles distribute
   );
   assert.equal(throttled.status, 429);
   assert.ok(throttled.retryAfter >= 1 && throttled.retryAfter <= 5);
+
+  // Queued and running checks share the same limits. A success must release its slot.
+  const concurrent = createAuthManager(cfg, fakeStore, { globalMaxFailures: 12 });
+  const login = (ip, password = 'wrong') => concurrent.login(reqFrom(ip), { username: 'admin', password });
+  assert.ok((await login('198.51.100.1', 'correct-horse')).ok);
+  const burst = await Promise.all([
+    ...Array.from({ length: 11 }, () => login('198.51.100.1')),
+    login('198.51.100.2'), login('198.51.100.3'), login('198.51.100.4'),
+  ]);
+  assert.deepEqual(burst.map(r => r.status), [...Array(10).fill(401), 429, 401, 401, 429]);
+  assert.ok(burst[10].retryAfter > 0 && burst[13].retryAfter > 0);
 });
