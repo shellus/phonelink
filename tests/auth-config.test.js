@@ -8,6 +8,7 @@ import bcrypt from 'bcryptjs';
 import WebSocket from 'ws';
 import { loadConfig, verifyBcryptPassword } from '../server/config.js';
 import { createApp } from '../server/index.js';
+import { createStore } from '../server/store.js';
 
 function withTempDir(fn) {
   const dir = mkdtempSync(join(tmpdir(), 'phonelink-auth-'));
@@ -274,6 +275,38 @@ test('end-to-end web session login, HttpOnly/Secure cookie, WS cookie auth, logo
     } finally {
       await app.close();
     }
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+});
+
+test('sessions survive upgrades and restarts but not an admin password change', async () => {
+  const dir = mkdtempSync(join(tmpdir(), 'phonelink-rotate-'));
+  try {
+    const setPassword = value => writeFileSync(join(dir, 'config.yaml'), makeYaml(JSON.stringify(value)));
+    const load = () => loadConfig('config.yaml', dir, { bcryptCost: 4 });
+    const statusAfterStart = async () => {
+      const config = load();
+      config.server.port = 0;
+      const app = createApp(config, { enableWebRtc: false });
+      await app.start();
+      try {
+        const url = `http://127.0.0.1:${app.server.address().port}/api/hosts`;
+        return (await fetch(url, { headers: { Cookie: 'phonelink_session=legacy' } })).status;
+      } finally {
+        await app.close();
+      }
+    };
+
+    setPassword('original');
+    const store = createStore(load().telephony.stateDbPath);
+    store.createSession('legacy', 'admin', 60000);
+    store.close();
+    assert.equal(await statusAfterStart(), 200, 'first start after upgrading an existing database');
+    assert.equal(await statusAfterStart(), 200, 'restart with the same password');
+
+    setPassword('replacement');
+    assert.equal(await statusAfterStart(), 401, 'restart with a new password');
   } finally {
     rmSync(dir, { recursive: true, force: true });
   }

@@ -85,6 +85,7 @@ async function readJsonBody(req, limit = 65536) {
 export function createApp(config, { enableWebRtc = true, sessionTtlMs, smsSendTimeoutMs } = {}) {
   const clients = new Set();
   const store = createStore(config.telephony.stateDbPath);
+  store.syncSessionPassword(config.admin.passwordHash);
   const auth = createAuthManager(config, store, { sessionTtlMs });
 
   function broadcast(payload) {

@@ -92,7 +92,7 @@ docker compose pull && docker compose up -d
 curl -fsS http://127.0.0.1:8080/health
 ```
 
-- `config/` 需以目录挂载：将 `admin.password` 填为明文密码（UTF-8 不超过 72 字节）后启动，服务端会自动以 bcrypt cost 12 哈希原子写回原字段（保留注释与其他配置）；改密码同样改回明文后重启即可。
+- `config/` 需以目录挂载。将 `admin.password` 填为明文密码（UTF-8 不超过 72 字节）后启动，服务端会自动以 bcrypt cost 12 哈希原子写回原字段（保留注释与其他配置）。修改密码时，填入新密码或替换 bcrypt 哈希后重启服务，所有设备都需要重新登录，`auth.apiToken` 不受影响。
 - 网页登录默认下发 7 天 `HttpOnly` / `SameSite=Lax` / HTTPS `Secure` 会话 Cookie；原生客户端自动换取 365 天设备会话 Token。
 - TURN 中继（如 `coturn`）需要宿主机网络与 UDP 端口段，建议直接运行在宿主机，并将公网地址与凭据填入 `telephony.iceServers`。
 - 不使用容器时，也可参考 `deploy/phonelink.service` 以 systemd 运行。
