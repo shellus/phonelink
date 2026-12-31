@@ -116,6 +116,8 @@ export function createAuthManager(
   const runHashCheck = createConcurrencyGate(MAX_CONCURRENT_HASH_CHECKS);
   const failures = new Map(); // ip -> timestamp[] (insertion order = LRU)
   let globalFailures = [];
+  const pendingByIp = new Map();
+  let pendingTotal = 0;
 
   function pruneFailures(ip, now) {
     const list = failures.get(ip);
@@ -212,8 +214,12 @@ export function createAuthManager(
         };
       }
       globalFailures = globalFailures.filter(ts => now - ts < globalWindowMs);
-      if (globalFailures.length >= globalMaxFailures) {
-        const retryAfter = Math.max(1, Math.ceil((globalWindowMs - (now - globalFailures[0])) / 1000));
+      const pending = pendingByIp.get(ip) ?? 0;
+      if (recent.length + pending >= RATE_MAX_FAILURES || globalFailures.length + pendingTotal >= globalMaxFailures) {
+        // A pending check may succeed and free its slot before the window expires.
+        const retryAfter = globalFailures.length >= globalMaxFailures
+          ? Math.ceil((globalWindowMs - (now - globalFailures[0])) / 1000)
+          : 1;
         return {
           ok: false,
           status: 429,
@@ -230,7 +236,18 @@ export function createAuthManager(
         return { ok: false, status: 401, error: '用户名或密码错误' };
       }
       const userOk = safeEqual(username.trim(), config.admin.username);
-      const passOk = await runHashCheck(() => verifyBcryptPasswordAsync(password, config.admin.passwordHash));
+      // Reserve both slots before queuing for bcrypt, even if the queue outlives a window.
+      pendingByIp.set(ip, pending + 1);
+      pendingTotal++;
+      let passOk;
+      try {
+        passOk = await runHashCheck(() => verifyBcryptPasswordAsync(password, config.admin.passwordHash));
+      } finally {
+        pendingTotal--;
+        const remaining = pendingByIp.get(ip) - 1;
+        if (remaining) pendingByIp.set(ip, remaining);
+        else pendingByIp.delete(ip);
+      }
       if (!userOk || !passOk) {
         const failedAt = Date.now();
         const latestRecent = pruneFailures(ip, failedAt);

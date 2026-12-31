@@ -1,4 +1,5 @@
 import { DatabaseSync } from 'node:sqlite';
+import { createHash } from 'node:crypto';
 import { mkdirSync } from 'node:fs';
 import { dirname } from 'node:path';
 
@@ -1342,6 +1343,24 @@ export function createStore(dbPath) {
     },
 
     // --- Web Sessions ---
+    syncSessionPassword(passwordHash) {
+      // Keep the bcrypt verifier out of SQLite. An empty host ID is reserved for server-wide state.
+      const marker = passwordHash ? createHash('sha256').update(passwordHash).digest('hex') : '';
+      db.exec('BEGIN IMMEDIATE');
+      try {
+        const previous = this.getMeta('', 'sessionPassword');
+        // On upgrade there is no previous marker, so keep existing logins.
+        if (previous !== marker) {
+          if (previous !== null) db.exec('DELETE FROM sessions');
+          this.setMeta('', 'sessionPassword', marker);
+        }
+        db.exec('COMMIT');
+      } catch (error) {
+        db.exec('ROLLBACK');
+        throw error;
+      }
+    },
+
     createSession(id, username, ttlMs) {
       const now = Date.now();
       db.prepare('DELETE FROM sessions WHERE expires_at <= ?').run(now);
